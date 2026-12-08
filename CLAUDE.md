@@ -93,10 +93,11 @@ page load.
   The global Mainnet/Testnet toggle defaults to testnet.
 - Balances come from Turnkey's Balances API. Testnet USD values use Coinbase
   mainnet spot prices (`src/lib/prices.ts`).
-- Sends use `handleSendTransaction` with `sponsor: true` (gas sponsorship must be
-  enabled for the org). ERC-20 calldata is built in `src/lib/evm.ts`. Solana
-  transfers are built without an RPC (`src/lib/solana.ts`); Turnkey fills the
-  blockhash.
+- Sends use `ethSendTransaction` / `solSendTransaction` with `sponsor: true` (gas
+  sponsorship must be enabled for the org), then `pollTransactionStatus`, with
+  progress in a toast rather than RWK's full-screen modal. ERC-20 calldata is
+  built in `src/lib/evm.ts`. Solana transfers are built without an RPC
+  (`src/lib/solana.ts`); Turnkey fills the blockhash.
 
 ### Co-signing and policies
 
@@ -106,7 +107,12 @@ page load.
   a root user, and root quorum is raised to 2/2. The logic is in
   `src/lib/root-quorum.ts` and is idempotent.
 - Settings → Admin shows root quorum, pending approvals (co-sign or reject
-  Policy Manager changes) and the user's own actions awaiting co-signature.
+  Policy Manager changes; proposed policies show their name, effect, condition,
+  and consensus) and the user's own actions awaiting co-signature.
+- New policies reach existing 2/2 sub-orgs as proposals: the Policy Manager runs
+  `policy-admin.ts apply --org <subOrgId> --user <endUserId>`, and the user
+  accepts under Pending approvals. Add a new rule as a new policy (`apply`
+  skips names that already exist).
 - `scripts/policy-admin.ts` is the Policy Manager's operator CLI (`list`,
   `apply`, `reset`, `approve`, `reject`, `bump`). It signs with the private key
   and is never imported by the app.

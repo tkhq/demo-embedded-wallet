@@ -252,17 +252,22 @@ sequenceDiagram
   participant SDK as "Wallet Kit SDK"
   participant TK as "Turnkey (tx mgmt)"
 
-  U->>UI: Enter recipient + amount, Send
-  UI->>SDK: handleSendTransaction({ caip2, ..., sponsor: true })
+  U->>UI: Enter amount, Send
+  UI-->>U: Modal closes, "Sending…" toast
+  UI->>SDK: ethSendTransaction / solSendTransaction({ caip2, ..., sponsor: true })
   SDK->>TK: Construct + sign (in enclave) + broadcast
-  TK-->>SDK: Poll to inclusion → tx hash
-  SDK-->>U: Turnkey modal shows progress → success + explorer link
+  TK-->>SDK: sendTransactionStatusId
+  UI->>SDK: pollTransactionStatus(sendTransactionStatusId)
+  SDK-->>UI: Included → tx hash / signature
+  UI-->>U: Success toast with explorer link
 ```
 
-Turnkey fills nonce/gas, signs in-enclave, broadcasts, and polls to inclusion.
-With `sponsor: true`, the user pays no gas. ERC-20 transfers send calldata built
-in `src/lib/evm.ts`; Solana transfers are built in `src/lib/solana.ts` without an
-RPC (Turnkey fills the blockhash and fees at broadcast).
+Turnkey fills nonce/gas, signs in-enclave, and broadcasts; the app polls to
+inclusion. Progress shows in a corner toast so the rest of the app stays usable
+while the transaction confirms. With `sponsor: true`, the user pays no gas.
+ERC-20 transfers send calldata built in `src/lib/evm.ts`; Solana transfers are
+built in `src/lib/solana.ts` without an RPC (Turnkey fills the blockhash and
+fees at broadcast).
 
 If a send isn't allowed by the sub-org's policies at 2/2, it escalates to the
 Policy Manager for co-signature instead of being rejected (see
@@ -320,10 +325,13 @@ iframe flow).
 
 - Each asset row has Send and Receive actions that open the transfer modal
   (`src/components/transfer-modal.tsx`; a drawer on mobile) for that asset.
-- Send uses `handleSendTransaction` with `sponsor: true` for native ETH, ERC-20
-  tokens, native SOL, and USDC on Solana.
-- On testnet EVM chains, the modal reads the sub-org's live policies and shows
-  the allowlisted recipients as chips.
+- Send uses `ethSendTransaction` / `solSendTransaction` with `sponsor: true` for
+  native ETH, ERC-20 tokens, native SOL, and USDC on Solana, then
+  `pollTransactionStatus`. Progress and the explorer link appear in a toast.
+- On testnet EVM chains, the modal reads the sub-org's live policies and sends
+  to the allowlisted recipient by default. "Send somewhere else" opens an
+  address field, with a note that other destinations need 2 of 2 approvals.
+  Mainnet and Solana take any address.
 - Receive shows a QR code (`react-qr-code`) and the address with
   copy-to-clipboard.
 
@@ -339,6 +347,8 @@ iframe flow).
   remains).
 - **Admin**: root quorum controls, pending approvals, and actions awaiting
   co-signature. See [Co-signing and Policies](#co-signing-and-policies).
+- The sub-org ID and user ID appear in small gray text at the bottom, for
+  support and the policy admin CLI's `--org` / `--user` flags.
 
 ## Co-signing and Policies
 
@@ -368,7 +378,14 @@ take alone.
   2/2 needs the Policy Manager's approval. Every action is behind a warning
   dialog. The panel also lists **pending approvals** (Policy Manager changes
   waiting for the user's co-signature, which the user can approve or reject)
-  and the user's own actions **awaiting co-signature**.
+  and the user's own actions **awaiting co-signature**. A proposed policy shows
+  its name, effect, condition, and consensus as recorded in the activity, so
+  the user sees exactly what they're approving.
+- **Rolling out a new policy**: provisioning skips policies that already exist
+  by name, so a new policy in `src/config/policies.ts` reaches new sub-orgs on
+  sign-up. For an existing 2/2 sub-org, the Policy Manager proposes it with
+  `policy-admin.ts apply --org <subOrgId> --user <endUserId>`, and the user
+  accepts it under Pending approvals.
 - **Policy admin CLI** (`scripts/policy-admin.ts`): the Policy Manager's side,
   run locally by an operator. It signs headlessly with the Policy Manager
   private key and is never imported by the app.
@@ -419,12 +436,12 @@ OAuth client IDs, the redirect URL, and enabled auth methods are intentionally
 
 ### SDK packages
 
-| Package                                        | Usage                                                                                                                                                              |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `@turnkey/react-wallet-kit` (v2)               | `TurnkeyProvider`, `useTurnkey()` for auth, wallet CRUD, balances (`getWalletAddressBalances`), signing/sending (`handleSendTransaction`), import/export, policies |
-| `@turnkey/sdk-server`                          | Policy admin CLI (`scripts/policy-admin.ts`), signing with the Policy Manager API key; policy body types in `src/config/policies.ts`                               |
-| `@turnkey/http`                                | Type imports (`TurnkeyApiTypes`)                                                                                                                                   |
-| `viem`, `@solana/web3.js`, `@solana/spl-token` | Building ERC-20 calldata and unsigned Solana transfers, and address/unit helpers. No RPC calls                                                                     |
+| Package                                        | Usage                                                                                                                                                                                                          |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@turnkey/react-wallet-kit` (v2)               | `TurnkeyProvider`, `useTurnkey()` for auth, wallet CRUD, balances (`getWalletAddressBalances`), signing/sending (`ethSendTransaction`, `solSendTransaction`, `pollTransactionStatus`), import/export, policies |
+| `@turnkey/sdk-server`                          | Policy admin CLI (`scripts/policy-admin.ts`), signing with the Policy Manager API key; policy body types in `src/config/policies.ts`                                                                           |
+| `@turnkey/http`                                | Type imports (`TurnkeyApiTypes`)                                                                                                                                                                               |
+| `viem`, `@solana/web3.js`, `@solana/spl-token` | Building ERC-20 calldata and unsigned Solana transfers, and address/unit helpers. No RPC calls                                                                                                                 |
 
 ## Troubleshooting
 
