@@ -193,12 +193,43 @@ function isExpired(createdAt: Date): boolean {
   return Date.now() - createdAt.getTime() > CONSENSUS_WINDOW_MS
 }
 
+// A policy proposed by a pending create-policies activity, as recorded in the
+// activity's intent (what the approver is actually signing off on).
+export interface ProposedPolicy {
+  policyName: string
+  effect: string
+  condition?: string
+  consensus?: string
+  notes?: string
+}
+
 export interface PendingActivity {
   id: string
   type: string
   fingerprint: string
   createdAt: Date
   expired: boolean
+  // Set for create-policy activities: the policies the activity would create.
+  proposedPolicies?: ProposedPolicy[]
+}
+
+type Activity = Awaited<
+  ReturnType<TurnkeyHttpClient["getActivities"]>
+>["activities"][number]
+
+function toPendingActivity(a: Activity): PendingActivity {
+  const createdAt = new Date(Number(a.createdAt?.seconds ?? 0) * 1000)
+  const single = a.intent?.createPolicyIntentV3
+  const proposedPolicies =
+    a.intent?.createPoliciesIntent?.policies ?? (single ? [single] : undefined)
+  return {
+    id: a.id,
+    type: a.type,
+    fingerprint: a.fingerprint,
+    createdAt,
+    expired: isExpired(createdAt),
+    proposedPolicies,
+  }
 }
 
 /**
@@ -223,16 +254,7 @@ export async function listPendingApprovals(
       (a) =>
         a.canApprove && !(a.votes ?? []).some((v) => v.userId === currentUserId)
     )
-    .map((a) => {
-      const createdAt = new Date(Number(a.createdAt?.seconds ?? 0) * 1000)
-      return {
-        id: a.id,
-        type: a.type,
-        fingerprint: a.fingerprint,
-        createdAt,
-        expired: isExpired(createdAt),
-      }
-    })
+    .map(toPendingActivity)
 }
 
 /**
@@ -253,16 +275,7 @@ export async function listAwaitingCoSignature(
   })
   return activities
     .filter((a) => (a.votes ?? []).some((v) => v.userId === currentUserId))
-    .map((a) => {
-      const createdAt = new Date(Number(a.createdAt?.seconds ?? 0) * 1000)
-      return {
-        id: a.id,
-        type: a.type,
-        fingerprint: a.fingerprint,
-        createdAt,
-        expired: isExpired(createdAt),
-      }
-    })
+    .map(toPendingActivity)
 }
 
 /** Co-sign (approve) a pending activity by fingerprint. */

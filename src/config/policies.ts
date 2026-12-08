@@ -249,6 +249,19 @@ export function buildPolicies(endUserId?: string): PolicyIntent[] {
         `activity.type in ${quote(SELF_SERVICE_WALLET_ACTIVITIES)}`,
         "Self-service: end user may create / add-account / import / export their own wallets unilaterally; the Policy Manager cannot.",
         scoped(selfUser)
+      ),
+      // Session refresh: the SDK keeps a session alive by calling stamp_login
+      // before it expires. At 2/2 that activity otherwise needs the Policy
+      // Manager's co-signature, so the refresh returns no session and the user
+      // is signed out when the session expires. A separate policy (not added to
+      // self-wallet-ops) so `apply` also adds it to sub-orgs that already have
+      // the wallet rule.
+      policy(
+        "self-session-refresh",
+        "EFFECT_ALLOW",
+        `activity.type == 'ACTIVITY_TYPE_STAMP_LOGIN'`,
+        "Self-service: end user may refresh their own session unilaterally; the Policy Manager cannot.",
+        scoped(selfUser)
       )
     )
   }

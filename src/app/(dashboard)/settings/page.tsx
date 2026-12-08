@@ -11,7 +11,7 @@ import { Passkeys } from "@/components/passkeys"
 
 export default function Settings() {
   const router = useRouter()
-  const { user } = useTurnkey()
+  const { session, user } = useTurnkey()
 
   return (
     <main className="flex items-center justify-center px-8 py-4 lg:px-36 lg:py-12">
@@ -50,6 +50,21 @@ export default function Settings() {
           </CardContent>
         </Card>
         <AdminPanel />
+        {/* Account identifiers, kept low-key for support and the policy admin
+            CLI (`--org` / `--user`). `select-all` selects each ID in one click. */}
+        <div className="text-muted-foreground/70 flex flex-col gap-x-4 gap-y-1 px-1 pt-2 font-mono text-[11px] sm:flex-row">
+          {session?.organizationId && (
+            <span>
+              Sub-org{" "}
+              <span className="select-all">{session.organizationId}</span>
+            </span>
+          )}
+          {user?.userId && (
+            <span>
+              User <span className="select-all">{user.userId}</span>
+            </span>
+          )}
+        </div>
       </div>
     </main>
   )

@@ -18,6 +18,7 @@ import { AssetBalance } from "@/types/turnkey"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Skeleton } from "@/components/ui/skeleton"
 import {
   Table,
   TableBody,
@@ -62,7 +63,7 @@ const formatAmount = (b: AssetBalance): string => {
 export default function Assets() {
   const { state, networkMode, getBalances, refreshBalances, selectedAccountIndex } =
     useWallets()
-  const { selectedWallet } = state
+  const { selectedWallet, balancesLoaded } = state
   const [target, setTarget] = useState<TransferTarget | null>(null)
   const [refreshing, setRefreshing] = useState(false)
 
@@ -235,16 +236,33 @@ export default function Assets() {
                         </button>
                       </TableCell>
                       <TableCell className="hidden sm:table-cell">
-                        {row.amount}
+                        {balancesLoaded ? (
+                          row.amount
+                        ) : (
+                          <Skeleton className="h-4 w-20" />
+                        )}
                       </TableCell>
                       <TableCell className="hidden sm:table-cell">
-                        {row.valueUSD}
+                        {balancesLoaded ? (
+                          row.valueUSD
+                        ) : (
+                          <Skeleton className="h-4 w-14" />
+                        )}
                       </TableCell>
                       <TableCell className="p-2 sm:hidden">
-                        <div className="font-medium">{row.amount}</div>
-                        <div className="text-muted-foreground text-sm">
-                          {row.valueUSD}
-                        </div>
+                        {balancesLoaded ? (
+                          <>
+                            <div className="font-medium">{row.amount}</div>
+                            <div className="text-muted-foreground text-sm">
+                              {row.valueUSD}
+                            </div>
+                          </>
+                        ) : (
+                          <div className="space-y-1">
+                            <Skeleton className="h-4 w-20" />
+                            <Skeleton className="h-4 w-14" />
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell className="text-right">
                         <div className="flex items-center justify-end gap-1">
@@ -252,6 +270,7 @@ export default function Assets() {
                             <Button
                               variant="ghost"
                               size="icon"
+                              disabled={!balancesLoaded}
                               title={`Send ${row.transfer.symbol}`}
                               onClick={() =>
                                 setTarget({

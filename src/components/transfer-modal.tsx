@@ -6,9 +6,10 @@ import {
   ChainKey,
   CHAINS,
   EvmCaip2,
+  explorerTxUrl,
   isEvmChain,
   networkLabel,
-  solanaSendCaip2For,
+  SolanaCaip2,
 } from "@/config/networks"
 import { useWallets } from "@/providers/wallet-provider"
 import { useTurnkey } from "@turnkey/react-wallet-kit"
@@ -25,7 +26,7 @@ import {
   buildUnsignedSplTransfer,
   isValidSolanaAddress,
 } from "@/lib/solana"
-import { cn, isSendRejectedError, isUserCancelError } from "@/lib/utils"
+import { isSendRejectedError } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import {
@@ -47,6 +48,7 @@ import {
   DrawerTitle,
 } from "./ui/drawer"
 import { Label } from "./ui/label"
+import { Skeleton } from "./ui/skeleton"
 import { ValueInput } from "./value-input"
 
 export type TransferAction = "send" | "receive"
@@ -72,12 +74,6 @@ export type TransferAsset = {
 }
 
 export type TransferTarget = { action: TransferAction; asset: TransferAsset }
-
-// Convenience default only for native ETH (testnet faucet); everything else is
-// blank so the user pastes a recipient.
-const ETH_FAUCET = "0x08d2b0a37F869FF76BACB5Bab3278E26ab7067B7"
-const defaultRecipient = (asset: TransferAsset) =>
-  asset.chain === "ethereum" && asset.isNative ? ETH_FAUCET : ""
 
 export default function TransferModal({
   target,
@@ -105,7 +101,7 @@ export default function TransferModal({
   if (isDesktop) {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="p-4 sm:max-w-[480px]">
+        <DialogContent className="p-4 sm:max-w-[520px]">
           <DialogTitle className="sr-only">Transfer</DialogTitle>
           <DialogDescription className="sr-only">
             Send or receive assets with your Turnkey wallet
@@ -142,14 +138,27 @@ function TransferBody({
   onClose: () => void
 }) {
   const { networkMode, refreshBalances } = useWallets()
-  const { handleSendTransaction, httpClient, session } = useTurnkey()
+  const {
+    ethSendTransaction,
+    solSendTransaction,
+    pollTransactionStatus,
+    httpClient,
+    session,
+  } = useTurnkey()
   const organizationId = session?.organizationId
   const { asset, action } = target
   const chainCfg = CHAINS[asset.chain]
   const Icon = Icons[chainCfg.iconKey]
 
   const [amount, setAmount] = useState("")
-  const [recipient, setRecipient] = useState(defaultRecipient(asset))
+  // A typed destination: the only recipient on a chain without an allowlist,
+  // or the "Send somewhere else" override on one with an allowlist. Solana
+  // starts as a self-send to the sending account, so a demo transfer needs no
+  // address and the funds stay in the wallet.
+  const [customRecipient, setCustomRecipient] = useState(
+    isEvmChain(asset.chain) ? "" : asset.fromAddress
+  )
+  const [useCustom, setUseCustom] = useState(false)
 
   // Amount in atomic units (null when empty/unparseable).
   const atomic = (() => {
@@ -160,10 +169,6 @@ function TransferBody({
       return null
     }
   })()
-
-  const recipientValid = isEvmChain(asset.chain)
-    ? isAddress(recipient)
-    : isValidSolanaAddress(recipient)
 
   // Live send allowlist for this chain, read from the sub-org's ACTUAL policies
   // (not the static config) so it always reflects what's enforced. Empty on
@@ -176,6 +181,7 @@ function TransferBody({
   // allow-any, known synchronously, so it's derived below rather than stored —
   // which also keeps the effect free of a synchronous setState.
   const [fetchedAllowlist, setFetchedAllowlist] = useState<string[] | null>(null)
+  const [allowlistFailed, setAllowlistFailed] = useState(false)
   useEffect(() => {
     if (
       action !== "send" ||
@@ -198,6 +204,7 @@ function TransferBody({
         // Leave unresolved (null) on error — never claim "any address" when we
         // couldn't read the policies. The modal still works without chips.
         console.error("Load send allowlist failed:", err)
+        if (!cancelled) setAllowlistFailed(true)
       }
     })()
     return () => {
@@ -208,8 +215,17 @@ function TransferBody({
   // non-empty = resolved allowlist (testnet EVM). The null vs [] distinction
   // avoids flashing "any address" before the fetch lands.
   const allowlist = chainId === undefined ? [] : fetchedAllowlist
+  const allowlistLoading = allowlist === null && !allowlistFailed
   const hasAllowlist = !!allowlist && allowlist.length > 0
   const allowAny = allowlist !== null && allowlist.length === 0
+  // On a chain with an allowlist the recipient defaults to its (first) address,
+  // with no input; "Send somewhere else" switches to a typed destination.
+  const allowlistedRecipient = hasAllowlist ? getAddress(allowlist[0]) : null
+  const recipient =
+    allowlistedRecipient && !useCustom ? allowlistedRecipient : customRecipient
+  const recipientValid = isEvmChain(asset.chain)
+    ? isAddress(recipient)
+    : isValidSolanaAddress(recipient)
   const recipientAllowlisted =
     recipientValid && !!allowlist && allowlist.includes(recipient.toLowerCase())
 
@@ -229,39 +245,43 @@ function TransferBody({
     toast.success("Address copied to clipboard")
   }
 
-  // Sponsored send via Turnkey transaction management. Turnkey's modal handles
-  // confirmation, progress, success and the explorer link, so we close our own
-  // modal and hand off. Balances refresh once the handler resolves.
+  // Sponsored send via Turnkey transaction management. Our modal closes right
+  // away and progress shows in a toast, so the rest of the app stays usable
+  // while the transaction confirms. Turnkey fills nonce/gas (EVM) or the
+  // blockhash (Solana), signs, broadcasts, and we poll until it's included.
   const handleSend = async () => {
     if (atomic === null) return
+    onClose()
+    const label = `${amount} ${asset.symbol}`
+    const network = networkLabel(asset.chain, networkMode)
+    const toastId = toast.loading(`Sending ${label}…`, {
+      description: network,
+      duration: Infinity,
+    })
     try {
-      onClose()
+      let sendTransactionStatusId: string
       if (isEvmChain(asset.chain)) {
         const caip2 = caip2For(asset.chain, networkMode) as EvmCaip2
-        if (asset.isNative) {
-          await handleSendTransaction({
-            transaction: {
-              from: asset.fromAddress,
-              to: getAddress(recipient),
-              value: atomic.toString(),
-              caip2,
-              sponsor: true,
-            },
-          })
-        } else if (asset.contract) {
-          await handleSendTransaction({
-            transaction: {
-              from: asset.fromAddress,
-              to: getAddress(asset.contract),
-              value: "0",
-              data: buildErc20TransferData(recipient, atomic),
-              caip2,
-              sponsor: true,
-            },
-          })
-        }
+        sendTransactionStatusId = await ethSendTransaction({
+          transaction: asset.isNative
+            ? {
+                from: asset.fromAddress,
+                to: getAddress(recipient),
+                value: atomic.toString(),
+                caip2,
+                sponsor: true,
+              }
+            : {
+                from: asset.fromAddress,
+                to: getAddress(asset.contract!),
+                value: "0",
+                data: buildErc20TransferData(recipient, atomic),
+                caip2,
+                sponsor: true,
+              },
+        })
       } else {
-        const caip2 = solanaSendCaip2For(networkMode)
+        const caip2 = caip2For(asset.chain, networkMode) as SolanaCaip2
         const unsignedTransaction = asset.isNative
           ? buildUnsignedSolTransfer(asset.fromAddress, recipient, Number(atomic))
           : buildUnsignedSplTransfer(
@@ -271,7 +291,7 @@ function TransferBody({
               atomic,
               asset.decimals
             )
-        await handleSendTransaction({
+        sendTransactionStatusId = await solSendTransaction({
           transaction: {
             signWith: asset.fromAddress,
             unsignedTransaction,
@@ -280,9 +300,27 @@ function TransferBody({
           },
         })
       }
+
+      const result = await pollTransactionStatus({ sendTransactionStatusId })
+      const tx = result.eth?.txHash ?? result.solana?.signature
+      toast.success(`Sent ${label}`, {
+        id: toastId,
+        description: network,
+        duration: 8000,
+        action: tx
+          ? {
+              label: "View",
+              onClick: () =>
+                window.open(
+                  explorerTxUrl(asset.chain, networkMode, tx),
+                  "_blank",
+                  "noopener,noreferrer"
+                ),
+            }
+          : undefined,
+      })
       await refreshBalances()
     } catch (error) {
-      if (isUserCancelError(error)) return
       console.error("Error sending transaction:", error)
       if (isSendRejectedError(error)) {
         // In this demo the user is a 2/2 root member and all policies are
@@ -290,13 +328,17 @@ function TransferBody({
         // rejected — it escalates to CONSENSUS_NEEDED, awaiting the Policy
         // Manager's co-signature. Surface that as pending, not a failure.
         toast.message("Transfer pending co-signature", {
+          id: toastId,
+          duration: 8000,
           description:
             "This transfer isn't covered by your wallet's policy, so it needs the Policy Manager to co-sign before it can go through. Track it under Settings → Admin.",
         })
       } else {
-        toast.error(
-          error instanceof Error ? error.message : "Transaction failed"
-        )
+        toast.error("Transaction failed", {
+          id: toastId,
+          duration: 8000,
+          description: error instanceof Error ? error.message : undefined,
+        })
       }
     }
   }
@@ -333,72 +375,70 @@ function TransferBody({
       </div>
 
       <div className="space-y-2">
-        {hasAllowlist && (
-          <div className="flex flex-col gap-2">
-            {/* Full address shown intentionally: a truncated chip is exactly
+        {allowlistLoading ? (
+          <Skeleton className="h-12 w-full rounded-lg" />
+        ) : allowlistedRecipient && !useCustom ? (
+          <>
+            {/* Full address shown intentionally: a truncated address is exactly
                 what address-poisoning attacks rely on, so the whole address
                 must be verifiable at a glance. */}
-            {allowlist.map((addr) => {
-              const checksummed = getAddress(addr)
-              const selected = recipient.toLowerCase() === addr
-              return (
-                <button
-                  key={addr}
-                  type="button"
-                  onClick={() => setRecipient(checksummed)}
-                  className={cn(
-                    "flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left transition-colors",
-                    selected
-                      ? "border-primary bg-primary/10"
-                      : "border-border hover:bg-muted"
-                  )}
-                >
-                  <span className="min-w-0 flex-1 font-mono text-xs break-all">
-                    {checksummed}
-                  </span>
-                  <span className="shrink-0 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
-                    ALLOWLISTED
-                  </span>
-                </button>
-              )
-            })}
+            <div className="border-primary bg-primary/10 flex w-full items-center gap-2 rounded-lg border px-3 py-2">
+              <span className="min-w-0 flex-1 font-mono text-xs break-all">
+                {allowlistedRecipient}
+              </span>
+              <span className="shrink-0 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                ALLOWLISTED
+              </span>
+            </div>
             <button
               type="button"
-              onClick={() => setRecipient("")}
-              className={cn(
-                "w-full rounded-lg border px-3 py-2 text-left text-xs transition-colors",
-                recipientValid && !recipientAllowlisted
-                  ? "border-primary bg-primary/10"
-                  : "border-border hover:bg-muted"
-              )}
+              onClick={() => setUseCustom(true)}
+              className="text-muted-foreground hover:text-foreground text-xs underline-offset-4 hover:underline"
             >
-              Custom address
+              Send somewhere else
             </button>
-          </div>
-        )}
-
-        <div className="bg-muted flex items-center rounded-lg p-2 sm:p-4">
-          <RecipientAddressInput value={recipient} onChange={setRecipient} />
-        </div>
-
-        {hasAllowlist && recipientAllowlisted && (
-          <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-            Allowlisted destination — single approval.
-          </p>
-        )}
-        {hasAllowlist && recipientValid && !recipientAllowlisted && (
-          <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>
-              Destination is not on the allowlist — dual control enforced. 2 of
-              2 approvals required.
-            </span>
-          </div>
-        )}
-        {allowAny && (
-          <p className="text-muted-foreground text-xs">
-            Sends allowed to any address on this network.
-          </p>
+          </>
+        ) : (
+          <>
+            <div className="bg-muted flex items-center rounded-lg p-2 sm:p-4">
+              <RecipientAddressInput
+                value={customRecipient}
+                onChange={setCustomRecipient}
+              />
+            </div>
+            {hasAllowlist &&
+              (recipientValid && recipientAllowlisted ? (
+                <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                  Allowlisted destination — single approval.
+                </p>
+              ) : (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    Destinations other than the allowlisted address require
+                    additional approval: 2 of 2 approvals before the transfer
+                    goes through.
+                  </span>
+                </div>
+              ))}
+            {hasAllowlist && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUseCustom(false)
+                  setCustomRecipient("")
+                }}
+                className="text-muted-foreground hover:text-foreground text-xs underline-offset-4 hover:underline"
+              >
+                Use the allowlisted address
+              </button>
+            )}
+            {allowAny && (
+              <p className="text-muted-foreground text-xs">
+                Sends allowed to any address on this network.
+              </p>
+            )}
+          </>
         )}
       </div>
 
