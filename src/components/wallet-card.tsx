@@ -23,7 +23,7 @@ import { Skeleton } from "./ui/skeleton"
 export default function WalletCard() {
   const { state, getBalances } = useWallets()
   const { handleImportWallet, handleExportWallet } = useTurnkey()
-  const { selectedWallet } = state
+  const { selectedWallet, balancesLoaded } = state
 
   // Aggregate USD across every asset on every chain of the selected wallet.
   const usdAmount = useMemo(() => {
@@ -78,10 +78,14 @@ export default function WalletCard() {
         </div>
       </CardHeader>
       <CardContent className="space-y-1">
-        <div className="text-4xl font-bold">
-          ${usdAmount?.toFixed(2) || "0.00"}
-          <span className="text-muted-foreground ml-1 text-sm">USD</span>
-        </div>
+        {balancesLoaded ? (
+          <div className="text-4xl font-bold">
+            ${usdAmount?.toFixed(2) || "0.00"}
+            <span className="text-muted-foreground ml-1 text-sm">USD</span>
+          </div>
+        ) : (
+          <Skeleton className="bg-muted-foreground/50 h-10 w-40" />
+        )}
       </CardContent>
       <CardFooter className="sm:hidden">
         <div className="mx-auto flex w-full flex-col items-center gap-2">

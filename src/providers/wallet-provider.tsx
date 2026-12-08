@@ -42,6 +42,9 @@ interface WalletsState {
   // account. One EVM account is queried per EVM chain (ethereum, base, …), so
   // balances are keyed by chain rather than by address.
   balancesByChain: Record<string, AssetBalance[]>
+  // False until balances for the current wallet / network / account have loaded,
+  // so the UI shows skeletons instead of zeros while they're in flight.
+  balancesLoaded: boolean
 }
 
 type Action =
@@ -51,6 +54,7 @@ type Action =
   | { type: "SET_SELECTED_WALLET"; payload: Wallet }
   | { type: "SET_SELECTED_ACCOUNT_INDEX"; payload: number }
   | { type: "SET_BALANCES"; payload: Record<string, AssetBalance[]> }
+  | { type: "RESET_BALANCES" }
   | { type: "ADD_WALLET"; payload: Wallet }
   | { type: "ADD_ACCOUNT"; payload: Account }
 
@@ -88,7 +92,9 @@ function walletsReducer(state: WalletsState, action: Action): WalletsState {
     case "SET_SELECTED_ACCOUNT_INDEX":
       return { ...state, selectedAccountIndex: action.payload }
     case "SET_BALANCES":
-      return { ...state, balancesByChain: action.payload }
+      return { ...state, balancesByChain: action.payload, balancesLoaded: true }
+    case "RESET_BALANCES":
+      return { ...state, balancesByChain: {}, balancesLoaded: false }
     case "ADD_WALLET":
       return { ...state, wallets: [...state.wallets, action.payload] }
     case "ADD_ACCOUNT":
@@ -135,6 +141,7 @@ const initialState: WalletsState = {
   selectedWallet: null,
   selectedAccountIndex: 0,
   balancesByChain: {},
+  balancesLoaded: false,
 }
 
 export function WalletsProvider({ children }: { children: ReactNode }) {
@@ -161,6 +168,9 @@ export function WalletsProvider({ children }: { children: ReactNode }) {
   const backfilledWalletIdsRef = useRef<Set<string>>(new Set())
   // Monotonic id so a slower in-flight balance fetch can't overwrite a newer one.
   const balanceRequestIdRef = useRef(0)
+  // The wallet / network / account the shown balances belong to. Balances are
+  // cleared only when that changes, not when the same wallet is refetched.
+  const balanceKeyRef = useRef<string | null>(null)
   // Cached mainnet spot prices used to value testnet balances for demonstration
   // (see fetchBalances). Short TTL so a session picks up price moves without
   // refetching on every balance refresh.
@@ -272,8 +282,16 @@ export function WalletsProvider({ children }: { children: ReactNode }) {
   )
 
   // Re-fetch balances whenever the selected wallet, network mode, or selected
-  // account index changes.
+  // account index changes. Switching to a different wallet, network or account
+  // clears the old balances first so they're never shown against the new one.
   useEffect(() => {
+    const key = state.selectedWallet
+      ? `${state.selectedWallet.walletId}:${networkMode}:${state.selectedAccountIndex}`
+      : null
+    if (key !== balanceKeyRef.current) {
+      balanceKeyRef.current = key
+      dispatch({ type: "RESET_BALANCES" })
+    }
     fetchBalances(state.selectedWallet, networkMode, state.selectedAccountIndex)
   }, [
     state.selectedWallet,
